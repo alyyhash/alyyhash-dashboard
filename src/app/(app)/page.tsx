@@ -96,7 +96,7 @@ export default async function Overview() {
 
         <section className="card lg:col-span-2">
           <h2 className="mb-1 font-semibold">Accounts that need attention</h2>
-          <p className="mb-3 text-sm text-stone-500">Login expiring within 7 days, an error, or &quot;AlyyHash&quot; missing from the bio.</p>
+          <p className="mb-3 text-sm text-stone-500">Connection expiring, an error (such as reconnect needed), or &quot;AlyyHash&quot; missing from the bio.</p>
           {attention.length === 0 ? (
             <p className="text-sm text-stone-500">All good.</p>
           ) : (
@@ -106,8 +106,8 @@ export default async function Overview() {
                   <span className="font-medium">@{a.username}</span>
                   <span className="text-right text-stone-600">
                     {a.lastError ??
-                      (a.tokenExpiresAt < new Date(now.getTime() + 7 * 86400_000)
-                        ? `Login expires ${fmtDateTime(a.tokenExpiresAt)}`
+                      (a.tokenExpiresAt && a.tokenExpiresAt < new Date(now.getTime() + 7 * 86400_000)
+                        ? `Connection expires ${fmtDateTime(a.tokenExpiresAt)}. Reconnect it.`
                         : "Bio doesn't say it's an AlyyHash page")}
                   </span>
                 </li>

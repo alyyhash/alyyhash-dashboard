@@ -1,16 +1,21 @@
+// Instagram API with Unified Login (Meta's current method for new apps). Docs:
+// https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-unified-login/get-started
+// One login shares any number of Instagram professional accounts from a Business Portfolio.
+// Tokens are Business Integration System User tokens and only work on graph.facebook.com.
 
-// Instagram API with Instagram Login (official). Docs:
-// https://developers.facebook.com/docs/instagram-platform/instagram-api-with-instagram-login
-const VERSION = process.env.IG_API_VERSION || "v23.0";
+const VERSION = process.env.META_API_VERSION || "v27.0";
 // Hosts can be overridden for local testing against a mock server.
-const GRAPH_HOST = process.env.IG_GRAPH_BASE || "https://graph.instagram.com";
-const OAUTH_HOST = process.env.IG_OAUTH_BASE || "https://api.instagram.com";
+const GRAPH_HOST = process.env.META_GRAPH_BASE || "https://graph.facebook.com";
+const DIALOG_HOST = process.env.META_DIALOG_BASE || "https://www.facebook.com";
 const GRAPH = `${GRAPH_HOST}/${VERSION}`;
 
-export const IG_SCOPES = ["instagram_business_basic", "instagram_business_content_publish"];
-
 export class IgError extends Error {
-  constructor(message: string, public code?: number, public transient = false) {
+  constructor(
+    message: string,
+    public code?: number,
+    public transient = false,
+    public authExpired = false,
+  ) {
     super(message);
   }
 }
@@ -20,63 +25,63 @@ async function call<T>(url: string, init?: RequestInit): Promise<T> {
   const body = await res.json().catch(() => ({}));
   if (!res.ok || body.error) {
     const e = body.error || {};
-    const msg = e.error_user_msg || e.message || `Instagram API error (HTTP ${res.status})`;
+    const msg = e.error_user_msg || e.message || `Meta API error (HTTP ${res.status})`;
     // Rate limits and server errors are worth retrying later.
-    const transient = res.status >= 500 || [1, 2, 4, 17, 32, 613].includes(e.code) || e.is_transient;
-    throw new IgError(msg, e.code, !!transient);
+    const transient = res.status >= 500 || [1, 2, 4, 17, 32, 613].includes(e.code) || !!e.is_transient;
+    const authExpired = e.code === 190;
+    throw new IgError(authExpired ? `Reconnect needed: ${msg}` : msg, e.code, transient, authExpired);
   }
   return body as T;
 }
 
-function form(params: Record<string, string>) {
-  return { method: "POST", body: new URLSearchParams(params) };
-}
-
-export function authorizeUrl(state: string) {
-  const u = new URL("https://www.instagram.com/oauth/authorize");
-  u.searchParams.set("client_id", process.env.IG_APP_ID!);
-  u.searchParams.set("redirect_uri", redirectUri());
-  u.searchParams.set("response_type", "code");
-  u.searchParams.set("scope", IG_SCOPES.join(","));
-  u.searchParams.set("state", state);
-  return u.toString();
-}
+const q = (params: Record<string, string>) => new URLSearchParams(params).toString();
+const post = (params: Record<string, string>) => ({ method: "POST", body: new URLSearchParams(params) });
 
 export function redirectUri() {
   return `${process.env.APP_URL}/api/instagram/callback`;
 }
 
-export async function exchangeCode(code: string) {
-  const short = await call<{ access_token?: string; user_id?: number; data?: { access_token: string; user_id: number }[] }>(
-    `${OAUTH_HOST}/oauth/access_token`,
-    form({
-      client_id: process.env.IG_APP_ID!,
-      client_secret: process.env.IG_APP_SECRET!,
-      grant_type: "authorization_code",
-      redirect_uri: redirectUri(),
-      code,
-    }),
-  );
-  const shortToken = short.access_token ?? short.data?.[0]?.access_token;
-  if (!shortToken) throw new IgError("Instagram did not return an access token");
-  const u = new URL(`${GRAPH_HOST}/access_token`);
-  u.searchParams.set("grant_type", "ig_exchange_token");
-  u.searchParams.set("client_secret", process.env.IG_APP_SECRET!);
-  u.searchParams.set("access_token", shortToken);
-  const long = await call<{ access_token: string; expires_in: number }>(u.toString());
-  return { token: long.access_token, expiresAt: new Date(Date.now() + long.expires_in * 1000) };
+export function isConfigured() {
+  return !!(process.env.META_APP_ID && process.env.META_APP_SECRET && process.env.META_LOGIN_CONFIG_ID);
 }
 
-export async function refreshToken(token: string) {
-  const u = new URL(`${GRAPH_HOST}/refresh_access_token`);
-  u.searchParams.set("grant_type", "ig_refresh_token");
-  u.searchParams.set("access_token", token);
-  const r = await call<{ access_token: string; expires_in: number }>(u.toString());
-  return { token: r.access_token, expiresAt: new Date(Date.now() + r.expires_in * 1000) };
+export function authorizeUrl(state: string) {
+  return `${DIALOG_HOST}/dialog/oauth?${q({
+    client_id: process.env.META_APP_ID!,
+    config_id: process.env.META_LOGIN_CONFIG_ID!,
+    redirect_uri: redirectUri(),
+    response_type: "code",
+    state,
+  })}`;
+}
+
+export async function exchangeCode(code: string) {
+  const r = await call<{ access_token: string; expires_in?: number }>(
+    `${GRAPH}/oauth/access_token?${q({
+      client_id: process.env.META_APP_ID!,
+      client_secret: process.env.META_APP_SECRET!,
+      redirect_uri: redirectUri(),
+      code,
+    })}`,
+  );
+  return { token: r.access_token, expiresAt: r.expires_in ? new Date(Date.now() + r.expires_in * 1000) : null };
+}
+
+// Instagram accounts the person picked during login.
+export async function assignedAccounts(token: string) {
+  const out: { id: string; username: string }[] = [];
+  let url: string | null = `${GRAPH}/me/assigned_instagram_accounts?${q({ fields: "id,username", limit: "100", access_token: token })}`;
+  for (let page = 0; url && page < 20; page++) {
+    const r: { data: { id: string; username: string }[]; paging?: { next?: string } } = await call(url);
+    out.push(...r.data.map((a) => ({ id: String(a.id), username: a.username })));
+    const next = r.paging?.next;
+    url = next && next.startsWith(GRAPH_HOST) ? next : null;
+  }
+  return out;
 }
 
 export type IgProfile = {
-  user_id: string;
+  id: string;
   username: string;
   name?: string;
   profile_picture_url?: string;
@@ -85,45 +90,39 @@ export type IgProfile = {
   media_count?: number;
 };
 
-export async function getProfile(token: string) {
-  const fields = "user_id,username,name,profile_picture_url,biography,followers_count,media_count";
-  return call<IgProfile>(`${GRAPH}/me?fields=${fields}&access_token=${encodeURIComponent(token)}`);
+export async function getProfile(igUserId: string, token: string) {
+  const fields = "id,username,name,profile_picture_url,biography,followers_count,media_count";
+  return call<IgProfile>(`${GRAPH}/${igUserId}?${q({ fields, access_token: token })}`);
 }
 
 export async function createReelContainer(igUserId: string, token: string, videoUrl: string, caption: string, shareToFeed: boolean) {
   const r = await call<{ id: string }>(
     `${GRAPH}/${igUserId}/media`,
-    form({
-      media_type: "REELS",
-      video_url: videoUrl,
-      caption,
-      share_to_feed: String(shareToFeed),
-      access_token: token,
-    }),
+    post({ media_type: "REELS", video_url: videoUrl, caption, share_to_feed: String(shareToFeed), access_token: token }),
   );
   return r.id;
 }
 
 export async function containerStatus(containerId: string, token: string) {
   return call<{ status_code: "EXPIRED" | "ERROR" | "FINISHED" | "IN_PROGRESS" | "PUBLISHED"; status?: string }>(
-    `${GRAPH}/${containerId}?fields=status_code,status&access_token=${encodeURIComponent(token)}`,
+    `${GRAPH}/${containerId}?${q({ fields: "status_code,status", access_token: token })}`,
   );
 }
 
 export async function publishContainer(igUserId: string, token: string, containerId: string) {
-  const r = await call<{ id: string }>(`${GRAPH}/${igUserId}/media_publish`, form({ creation_id: containerId, access_token: token }));
+  const r = await call<{ id: string }>(`${GRAPH}/${igUserId}/media_publish`, post({ creation_id: containerId, access_token: token }));
   return r.id;
 }
 
 export async function getMedia(mediaId: string, token: string) {
   return call<{ permalink?: string; like_count?: number; comments_count?: number }>(
-    `${GRAPH}/${mediaId}?fields=permalink,like_count,comments_count&access_token=${encodeURIComponent(token)}`,
+    `${GRAPH}/${mediaId}?${q({ fields: "permalink,like_count,comments_count", access_token: token })}`,
   );
 }
 
 export async function getMediaInsights(mediaId: string, token: string) {
   const r = await call<{ data: { name: string; values?: { value: number }[]; total_value?: { value: number } }[] }>(
-    `${GRAPH}/${mediaId}/insights?metric=views,reach,likes,comments,shares,saved&access_token=${encodeURIComponent(token)}`,
+    `${GRAPH}/${mediaId}/insights?${q({ metric: "views,reach,likes,comments,shares,saved", access_token: token })}`,
   );
   const out: Record<string, number> = {};
   for (const m of r.data) out[m.name] = m.total_value?.value ?? m.values?.[0]?.value ?? 0;
@@ -132,7 +131,7 @@ export async function getMediaInsights(mediaId: string, token: string) {
 
 export async function publishingQuota(igUserId: string, token: string) {
   const r = await call<{ data: { quota_usage: number; config?: { quota_total: number } }[] }>(
-    `${GRAPH}/${igUserId}/content_publishing_limit?fields=quota_usage,config&access_token=${encodeURIComponent(token)}`,
+    `${GRAPH}/${igUserId}/content_publishing_limit?${q({ fields: "quota_usage,config", access_token: token })}`,
   );
   return { used: r.data[0]?.quota_usage ?? 0, total: r.data[0]?.config?.quota_total ?? null };
 }

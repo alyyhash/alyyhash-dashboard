@@ -54,7 +54,7 @@ model Account {
   biography       String?
   groupName       String    @default("Ungrouped") // e.g. "Group 1 - Money nuggets"
   accessToken     String
-  tokenExpiresAt  DateTime
+  tokenExpiresAt  DateTime? // null = token does not expire (Unified Login system-user token)
   followers       Int       @default(0)
   mediaCount      Int       @default(0)
   dailyCap        Int       @default(3)

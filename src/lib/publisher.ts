@@ -8,7 +8,6 @@ import {
   getMediaInsights,
   getProfile,
   publishContainer,
-  refreshToken,
 } from "./instagram";
 
 const BATCH = 20;
@@ -31,7 +30,10 @@ function errMsg(e: unknown) {
   return e instanceof Error ? e.message : String(e);
 }
 
-async function failOrRetry(postId: string, attempts: number, e: unknown, log: Log) {
+async function failOrRetry(postId: string, attempts: number, e: unknown, log: Log, accountId?: string) {
+  if (e instanceof IgError && e.authExpired && accountId) {
+    await db.account.update({ where: { id: accountId }, data: { lastError: e.message } });
+  }
   const transient = e instanceof IgError && e.transient;
   if (transient && attempts < MAX_ATTEMPTS) {
     const retryAt = new Date(Date.now() + attempts * 5 * 60_000);
@@ -68,10 +70,10 @@ async function startDuePosts(log: Log) {
       await db.scheduledPost.update({ where: { id }, data: { status: "FAILED", lockedAt: null, error: "Account is paused" } });
       return;
     }
-    if (post.account.tokenExpiresAt < new Date()) {
+    if (post.account.tokenExpiresAt && post.account.tokenExpiresAt < new Date()) {
       await db.scheduledPost.update({
         where: { id },
-        data: { status: "FAILED", lockedAt: null, error: "Instagram login expired. Reconnect this account." },
+        data: { status: "FAILED", lockedAt: null, error: "Reconnect needed: the Instagram connection expired." },
       });
       return;
     }
@@ -89,7 +91,7 @@ async function startDuePosts(log: Log) {
       });
       log(`post ${id}: container ${containerId} created for @${post.account.username}`);
     } catch (e) {
-      await failOrRetry(id, post.attempts, e, log);
+      await failOrRetry(id, post.attempts, e, log, post.accountId);
     }
   });
 }
@@ -131,27 +133,9 @@ async function finishProcessing(log: Log) {
         });
       }
     } catch (e) {
-      await failOrRetry(post.id, post.attempts, e, log);
+      await failOrRetry(post.id, post.attempts, e, log, post.accountId);
     }
   });
-}
-
-// Long-lived Instagram tokens last 60 days; refresh them well before they expire.
-async function refreshTokens(log: Log) {
-  const soon = new Date(Date.now() + 10 * 86400_000);
-  const accounts = await db.account.findMany({
-    where: { active: true, tokenExpiresAt: { lt: soon, gt: new Date() } },
-    take: 10,
-  });
-  for (const a of accounts) {
-    try {
-      const r = await refreshToken(a.accessToken);
-      await db.account.update({ where: { id: a.id }, data: { accessToken: r.token, tokenExpiresAt: r.expiresAt, lastError: null } });
-      log(`@${a.username}: token refreshed`);
-    } catch (e) {
-      await db.account.update({ where: { id: a.id }, data: { lastError: `Token refresh failed: ${errMsg(e)}` } });
-    }
-  }
 }
 
 async function refreshStats(log: Log) {
@@ -195,7 +179,7 @@ async function refreshStats(log: Log) {
   });
   await pool(accounts, 5, async (a) => {
     try {
-      const p = await getProfile(a.accessToken);
+      const p = await getProfile(a.igUserId, a.accessToken);
       await db.account.update({
         where: { id: a.id },
         data: {
@@ -206,6 +190,7 @@ async function refreshStats(log: Log) {
           followers: p.followers_count ?? a.followers,
           mediaCount: p.media_count ?? a.mediaCount,
           statsUpdatedAt: new Date(),
+          lastError: null,
         },
       });
     } catch (e) {
@@ -217,6 +202,5 @@ async function refreshStats(log: Log) {
 export async function tick(log: Log = () => {}) {
   await startDuePosts(log);
   await finishProcessing(log);
-  await refreshTokens(log);
   await refreshStats(log);
 }

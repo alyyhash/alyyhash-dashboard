@@ -2,6 +2,7 @@ import { db } from "@/lib/db";
 import { requireUser } from "@/lib/auth";
 import { Notice, PageHeader, fmtNum } from "@/components/ui";
 import { fmtDateTime, startOfDay } from "@/lib/time";
+import { isConfigured } from "@/lib/instagram";
 import { removeAccount, setAccountActive, updateAccount } from "./actions";
 
 type SP = Promise<{ q?: string; group?: string; mine?: string; connected?: string; error?: string }>;
@@ -28,23 +29,24 @@ export default async function AccountsPage({ searchParams }: { searchParams: SP 
     }),
   ]);
   const today = new Map(todayCounts.map((c) => [c.accountId, c._count]));
-  const igConfigured = !!(process.env.IG_APP_ID && process.env.IG_APP_SECRET);
+  const igConfigured = isConfigured();
 
   return (
     <>
       <PageHeader title="Accounts" sub={`${accounts.length} shown · every manager can post to every account`}>
         {igConfigured ? (
-          <a href="/api/instagram/connect" className="btn">Connect an Instagram account</a>
+          <a href="/api/instagram/connect" className="btn">Connect Instagram pages</a>
         ) : (
-          <span className="text-sm text-amber-700">Add IG_APP_ID and IG_APP_SECRET to connect accounts</span>
+          <span className="text-sm text-amber-700">Add META_APP_ID, META_APP_SECRET and META_LOGIN_CONFIG_ID to connect pages</span>
         )}
       </PageHeader>
 
-      {sp.connected && <Notice tone="ok">Connected @{sp.connected}.</Notice>}
+      {sp.connected && <Notice tone="ok">Connected {sp.connected}.</Notice>}
       {sp.error && <Notice tone="warn">{sp.error}</Notice>}
       <Notice>
-        To connect a page: in this browser, log in to instagram.com as that page first, then click Connect. Instagram links whichever
-        account is logged in. Every page must be a professional account, and its bio should say it&apos;s an official AlyyHash page.
+        Click Connect, log in with Facebook, pick your Business Portfolio and tick the Instagram pages to share. You can connect
+        all pages at once. To add more later, click Connect again. Every page must be a professional account in your
+        portfolio, and its bio should say it&apos;s an official AlyyHash page.
       </Notice>
 
       <form className="mb-4 flex flex-wrap gap-2">
@@ -70,7 +72,7 @@ export default async function AccountsPage({ searchParams }: { searchParams: SP 
               <th className="th">Followers</th>
               <th className="th">Today</th>
               <th className="th">Managers</th>
-              <th className="th">Login</th>
+              <th className="th">Connection</th>
               <th className="th"></th>
             </tr>
           </thead>
@@ -105,7 +107,7 @@ export default async function AccountsPage({ searchParams }: { searchParams: SP 
                   <td className="td tabular-nums">{fmtNum(a.followers)}</td>
                   <td className="td tabular-nums">{today.get(a.id) ?? 0} / {a.dailyCap}</td>
                   <td className="td text-xs text-stone-600">{a.assignments.map((x) => x.user.name).join(", ") || "–"}</td>
-                  <td className="td text-xs text-stone-600">until {fmtDateTime(a.tokenExpiresAt)}</td>
+                  <td className="td text-xs text-stone-600">{a.tokenExpiresAt ? `until ${fmtDateTime(a.tokenExpiresAt)}` : "OK"}</td>
                   <td className="td">
                     <div className="flex gap-1">
                       <form action={setAccountActive}>
