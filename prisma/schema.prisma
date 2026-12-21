@@ -1,0 +1,128 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  ADMIN
+  MANAGER
+}
+
+enum PostStatus {
+  SCHEDULED   // waiting for its time
+  PROCESSING  // container created, Instagram is processing the video
+  PUBLISHED
+  FAILED
+  CANCELLED
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  name         String
+  passwordHash String
+  role         Role     @default(MANAGER)
+  active       Boolean  @default(true)
+  createdAt    DateTime @default(now())
+
+  sessions    Session[]
+  assignments Assignment[]
+  clips       Clip[]          @relation("ClipUploader")
+  posts       ScheduledPost[] @relation("PostCreator")
+}
+
+model Session {
+  id        String   @id // random token, stored hashed
+  userId    String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Account {
+  id              String    @id @default(cuid())
+  igUserId        String    @unique
+  username        String
+  name            String?
+  profilePicture  String?
+  biography       String?
+  groupName       String    @default("Ungrouped") // e.g. "Group 1 - Money nuggets"
+  accessToken     String
+  tokenExpiresAt  DateTime
+  followers       Int       @default(0)
+  mediaCount      Int       @default(0)
+  dailyCap        Int       @default(3)
+  active          Boolean   @default(true)
+  lastError       String?
+  connectedAt     DateTime  @default(now())
+  statsUpdatedAt  DateTime?
+
+  assignments Assignment[]
+  posts       ScheduledPost[]
+}
+
+// Optional: pages a manager mainly looks after (all managers can still see every account)
+model Assignment {
+  userId    String
+  accountId String
+  user      User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  account   Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@id([userId, accountId])
+}
+
+model Clip {
+  id          String   @id @default(cuid())
+  title       String
+  format      String   @default("") // editing format / workflow name
+  caption     String   @default("")
+  storageKey  String
+  publicUrl   String
+  sizeBytes   Int      @default(0)
+  uploadedById String
+  uploadedBy  User     @relation("ClipUploader", fields: [uploadedById], references: [id])
+  createdAt   DateTime @default(now())
+  archived    Boolean  @default(false)
+
+  posts ScheduledPost[]
+}
+
+model ScheduledPost {
+  id          String     @id @default(cuid())
+  accountId   String
+  clipId      String
+  caption     String
+  shareToFeed Boolean    @default(true)
+  scheduledAt DateTime
+  status      PostStatus @default(SCHEDULED)
+  containerId String?
+  mediaId     String?
+  permalink   String?
+  error       String?
+  attempts    Int        @default(0)
+  lockedAt    DateTime?
+  containerCreatedAt DateTime?
+  publishedAt DateTime?
+  views       Int?
+  likes       Int?
+  comments    Int?
+  shares      Int?
+  saves       Int?
+  reach       Int?
+  statsUpdatedAt DateTime?
+  createdById String
+  createdAt   DateTime   @default(now())
+
+  account   Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  clip      Clip    @relation(fields: [clipId], references: [id])
+  createdBy User    @relation("PostCreator", fields: [createdById], references: [id])
+
+  @@index([status, scheduledAt])
+  @@index([accountId, scheduledAt])
+}
